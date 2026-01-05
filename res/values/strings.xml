@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">OTA Util</string>
+    <string name="title_activity_demo">OTA Update</string>
+
+    <string name="hello_world">Hello world!</string>
+    <string name="action_settings">Settings</string>
+    <string name="str1">download</string>
+    <string name="str2">update</string>
+    
+    <!-- New strings for the updated UI -->
+    <string name="update_available">Update Available</string>
+    <string name="update_notes">Update Notes:</string>
+    <string name="download_size">Download Size:</string>
+    <string name="install_button">Install</string>
+    <string name="no_updates_available">No Updates Available</string>
+    <string name="last_checked">Last checked:</string>
+    <string name="refresh">Refresh</string>
+    <string name="settings">Settings</string>
+    <string name="api_url">API URL</string>
+    <string name="check_interval">Check Interval</string>
+    <string name="save">Save</string>
+    <string name="current_build">Current Build ID:</string>
+
+</resources>

@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/white"
+    android:orientation="vertical">
+
+    <!-- Top Bar -->
+    <LinearLayout
+        style="@style/TopBarStyle">
+
+        <!-- Back Button -->
+        <Button
+            android:id="@+id/back_button"
+            style="@style/IconButtonStyle"
+            android:text="←"
+            android:contentDescription="Back" />
+
+        <!-- Title -->
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Installing Update"
+            android:gravity="center"
+            style="@style/TitleTextStyle" />
+
+        <!-- Empty space for symmetry -->
+        <View
+            android:layout_width="48dp"
+            android:layout_height="48dp" />
+
+    </LinearLayout>
+
+    <!-- Main Content -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:gravity="center"
+        android:padding="32dp">
+
+        <!-- Status Text -->
+        <TextView
+            android:id="@+id/status_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Preparing installation..."
+            android:gravity="center"
+            style="@style/BodyTextStyle"
+            android:layout_marginBottom="32dp" />
+
+        <!-- Progress Container -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@android:color/white"
+            android:elevation="2dp"
+            android:padding="24dp"
+            android:layout_marginBottom="32dp">
+
+            <!-- Progress Label -->
+            <TextView
+                android:id="@+id/progress_label"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Download Progress"
+                style="@style/BodyTextStyle"
+                android:layout_marginBottom="16dp" />
+
+            <!-- Progress Bar -->
+            <ProgressBar
+                android:id="@+id/progress_bar"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="8dp"
+                android:layout_marginBottom="8dp"
+                android:max="100"
+                android:progress="0"
+                android:progressTint="@android:color/black"
+                android:progressBackgroundTint="#E0E0E0" />
+
+            <!-- Progress Percentage -->
+            <TextView
+                android:id="@+id/progress_percentage"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="0%"
+                android:gravity="center"
+                style="@style/SecondaryTextStyle" />
+
+        </LinearLayout>
+
+        <!-- Warning Text -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Do not turn off or disconnect the device during the update process."
+            android:gravity="center"
+            style="@style/SecondaryTextStyle"
+            android:layout_marginBottom="32dp" />
+
+        <!-- Cancel Button (only visible before installation starts) -->
+        <Button
+            android:id="@+id/cancel_button"
+            android:layout_width="200dp"
+            android:layout_height="48dp"
+            android:text="Cancel"
+            android:background="@android:color/darker_gray"
+            android:textColor="@android:color/white"
+            android:textSize="16sp"
+            android:textAllCaps="false"
+            android:visibility="visible" />
+
+    </LinearLayout>
+
+</LinearLayout>

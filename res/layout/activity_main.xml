@@ -1,0 +1,140 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/white"
+    android:orientation="vertical"
+    tools:context="com.aioapp.otautil.MainActivity">
+
+    <!-- Top Bar -->
+    <LinearLayout
+        style="@style/TopBarStyle">
+
+        <!-- Hamburger Menu Button -->
+        <Button
+            android:id="@+id/hamburger_button"
+            style="@style/IconButtonStyle"
+            android:text="☰"
+            android:contentDescription="@string/settings" />
+
+        <!-- App Title -->
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/app_name"
+            android:gravity="center"
+            style="@style/TitleTextStyle" />
+
+        <!-- Refresh Button -->
+        <Button
+            android:id="@+id/refresh_button"
+            style="@style/IconButtonStyle"
+            android:text="↻"
+            android:contentDescription="@string/refresh" />
+
+    </LinearLayout>
+
+    <!-- Main Content Area -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:gravity="center"
+        android:padding="24dp">
+
+        <!-- Update Status Container -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:background="@android:color/white"
+            android:elevation="2dp"
+            android:padding="32dp"
+            android:layout_marginBottom="32dp">
+
+            <!-- Update Available Section -->
+            <TextView
+                android:id="@+id/update_status_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/no_updates_available"
+                style="@style/TitleTextStyle"
+                android:layout_marginBottom="16dp" />
+
+            <!-- Update Notes Section -->
+            <TextView
+                android:id="@+id/update_notes_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/update_notes"
+                style="@style/BodyTextStyle"
+                android:visibility="gone"
+                android:layout_marginBottom="8dp" />
+
+            <TextView
+                android:id="@+id/update_notes_text"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                style="@style/SecondaryTextStyle"
+                android:visibility="gone"
+                android:layout_marginBottom="16dp"
+                android:gravity="center" />
+
+            <!-- Last Checked Section (only visible when no update) -->
+            <TextView
+                android:id="@+id/last_checked_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/last_checked"
+                style="@style/SecondaryTextStyle"
+                android:layout_marginBottom="8dp" />
+
+            <TextView
+                android:id="@+id/last_checked_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text=""
+                style="@style/SecondaryTextStyle" />
+
+        </LinearLayout>
+
+        <!-- Install Button -->
+        <Button
+            android:id="@+id/install_button"
+            android:layout_width="200dp"
+            android:layout_height="48dp"
+            android:text="@string/install_button"
+            style="@style/PrimaryButtonStyle"
+            android:visibility="gone" />
+
+    </LinearLayout>
+
+    <!-- Bottom Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:background="#F0F0F0"
+        android:gravity="center"
+        android:paddingLeft="16dp"
+        android:paddingRight="16dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/current_build"
+            style="@style/SecondaryTextStyle"
+            android:layout_marginRight="8dp" />
+
+        <TextView
+            android:id="@+id/build_id_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Loading..."
+            style="@style/SecondaryTextStyle" />
+
+    </LinearLayout>
+
+</LinearLayout>
