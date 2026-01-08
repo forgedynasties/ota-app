@@ -17,7 +17,7 @@ public class MyBootReceiver extends BroadcastReceiver {
             Log.d(TAG, "Creating service intent for MyService");
             
             try {
-                Intent serviceIntent = new Intent(context, MyService.class);
+                Intent serviceIntent = new Intent(context, UpdateService.class);
                 Log.d(TAG, "Starting foreground service...");
                 context.startForegroundService(serviceIntent);
                 Log.i(TAG, "MyService started successfully after boot");

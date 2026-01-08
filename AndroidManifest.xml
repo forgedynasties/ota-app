@@ -3,57 +3,32 @@
     android:sharedUserId="android.uid.system"
     package="com.aioapp.otautil" >
 
-    <uses-permission android:name="android.permission.RECOVERY" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.REBOOT" />
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.ACCESS_SUPERUSER" />
-    <uses-permission android:name="android.permission.DEVICE_POWER" />
+    <uses-permission android:name="android.permission.REBOOT" />
     
     <application
         android:allowBackup="true"
-        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:requestLegacyExternalStorage="true"
-        android:usesCleartextTraffic="true"
-        android:name=".OtaApplication"
-        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
-        <activity
-            android:name=".MainActivity"
-            android:label="@string/title_activity_demo"
-            android:theme="@style/AppTheme"
+        android:icon="@mipmap/ic_launcher">
+        
+        <!-- Boot receiver - starts service on device boot -->
+        <receiver 
+            android:name=".MyBootReceiver"
             android:exported="true">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
-        </activity>
-        
-        <activity
-            android:name=".UpdateActivity"
-            android:label="System Update"
-            android:theme="@style/AppTheme"
-            android:exported="false" />
-            
-        <activity
-            android:name=".SettingsActivity"
-            android:label="@string/settings"
-            android:theme="@style/AppTheme"
-            android:exported="false" />
-
-        <receiver android:name=".MyBootReceiver" android:exported="true">
-        <intent-filter>
-        <action android:name="android.intent.action.BOOT_COMPLETED" />
-        </intent-filter>
         </receiver>
+        
+        <!-- OTA Update Service - accessible from ADB and other apps -->
         <service
-            android:name=".MyService"
-            android:exported="false"
+            android:name=".UpdateService"
+            android:exported="true"
             android:foregroundServiceType="dataSync" />
+            
     </application>
 
 </manifest>
