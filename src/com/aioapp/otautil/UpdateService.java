@@ -21,6 +21,12 @@ public class UpdateService extends Service {
     private static final int UPDATE_NOTIFICATION_ID = 1002;
     private static final String ACTION_START_UPDATE = "com.aioapp.otautil.START_UPDATE";
     
+    // Intent extras for update parameters
+    public static final String EXTRA_PAYLOAD_PATH = "EXTRA_PAYLOAD_PATH";
+    public static final String EXTRA_OFFSET = "EXTRA_OFFSET";
+    public static final String EXTRA_SIZE = "EXTRA_SIZE";
+    public static final String EXTRA_HEADERS = "EXTRA_HEADERS";
+    
     private Handler mainHandler;
     private UpdateManager updateManager;
     private final IBinder binder = new LocalBinder();
@@ -44,8 +50,26 @@ public class UpdateService extends Service {
         
         if (intent != null && ACTION_START_UPDATE.equals(intent.getAction())) {
             Log.i(TAG, "✓ Update action received - starting OTA update");
-            showUpdateNotification("Starting Update", "Installing OTA update from /data/ota_package/update.zip");
-            updateManager.startUpdate();
+            
+            // Extract parameters from intent extras
+            String payloadPath = intent.getStringExtra(EXTRA_PAYLOAD_PATH);
+            long offset = intent.getLongExtra(EXTRA_OFFSET, 0);
+            long size = intent.getLongExtra(EXTRA_SIZE, 0);
+            String[] headers = intent.getStringArrayExtra(EXTRA_HEADERS);
+            
+            // Log extracted parameters
+            Log.i(TAG, "Payload path: " + (payloadPath != null ? payloadPath : "null (using default)"));
+            Log.i(TAG, "Offset: " + offset);
+            Log.i(TAG, "Size: " + size);
+            Log.i(TAG, "Headers count: " + (headers != null ? headers.length : 0));
+            if (headers != null && headers.length > 0) {
+                for (int i = 0; i < headers.length; i++) {
+                    Log.i(TAG, "  Header[" + i + "]: " + headers[i]);
+                }
+            }
+            
+            showUpdateNotification("Starting Update", "Installing OTA update");
+            startUpdate(payloadPath, offset, size, headers);
         } else {
             Log.w(TAG, "⚠ Action mismatch or intent is null");
         }
@@ -126,11 +150,18 @@ public class UpdateService extends Service {
         }
     }
     
-    // Public method for external apps/ADB to start update
+    // Public method for external apps/ADB to start update with optional parameters
+    public void startUpdate(String payloadPath, long offset, long size, String[] headers) {
+        Log.i(TAG, "startUpdate() called via service binding with parameters");
+        showUpdateNotification("Starting Update", "Installing OTA update");
+        updateManager.startUpdate(payloadPath, offset, size, headers);
+    }
+    
+    // Backward compatibility: overload without parameters
     public void startUpdate() {
-        Log.i(TAG, "startUpdate() called via service binding");
+        Log.i(TAG, "startUpdate() called via service binding (no parameters)");
         showUpdateNotification("Starting Update", "Installing OTA update from /data/ota_package/update.zip");
-        updateManager.startUpdate();
+        updateManager.startUpdate(null, 0, 0, null);
     }
     
     // Public method for external apps/ADB to reboot device

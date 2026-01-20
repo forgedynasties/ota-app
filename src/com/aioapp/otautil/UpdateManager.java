@@ -16,6 +16,12 @@ public class UpdateManager {
     private UpdateEngine updateEngine;
     private PowerManager powerManager;
     
+    // Parameters for current update
+    private String payloadPath;
+    private long offset;
+    private long size;
+    private String[] headers;
+    
     public UpdateManager(Context context, Handler mainHandler) {
         this.context = context;
         this.mainHandler = mainHandler;
@@ -23,10 +29,37 @@ public class UpdateManager {
         this.updateEngine = new UpdateEngine();
     }
     
-    public void startUpdate() {
+    public void startUpdate(String payloadPath, long offset, long size, String[] headers) {
         Log.i(TAG, "=== Starting OTA Update Process ===");
-        Log.i(TAG, "OTA path: " + OTA_PACKAGE_PATH);
+        
+        // Use provided parameters or defaults
+        this.payloadPath = (payloadPath != null) ? payloadPath : ("file://" + OTA_PACKAGE_PATH);
+        this.offset = offset;
+        this.size = size;
+        this.headers = (headers != null) ? headers : new String[]{};
+        
+        // Ensure proper format for file path
+        if (this.payloadPath != null && !this.payloadPath.startsWith("file://")) {
+            this.payloadPath = "file://" + this.payloadPath;
+        }
+        
+        Log.i(TAG, "Payload path: " + this.payloadPath);
+        Log.i(TAG, "Offset: " + this.offset);
+        Log.i(TAG, "Size: " + this.size);
+        Log.i(TAG, "Headers count: " + this.headers.length);
+        if (this.headers.length > 0) {
+            for (int i = 0; i < this.headers.length; i++) {
+                Log.i(TAG, "  Header[" + i + "]: " + this.headers[i]);
+            }
+        }
+        
         applyUpdateEngine();
+    }
+    
+    public void startUpdate() {
+        Log.i(TAG, "=== Starting OTA Update Process (backward compatibility) ===");
+        Log.i(TAG, "OTA path: " + OTA_PACKAGE_PATH);
+        startUpdate(null, 0, 0, null);
     }
     
     private void applyUpdateEngine() {
@@ -51,8 +84,9 @@ public class UpdateManager {
         
         try {
             updateEngine.bind(callback);
-            Log.i(TAG, "UpdateEngine bound, applying payload from: " + OTA_PACKAGE_PATH);
-            updateEngine.applyPayload("file://" + OTA_PACKAGE_PATH, 0, 0, new String[]{});
+            Log.i(TAG, "UpdateEngine bound, applying payload from: " + payloadPath);
+            Log.i(TAG, "Parameters - Offset: " + offset + ", Size: " + size + ", Headers: " + headers.length);
+            updateEngine.applyPayload(payloadPath, offset, size, headers);
         } catch (Exception e) {
             Log.e(TAG, "UpdateEngine failed: " + e.getMessage(), e);
         }
