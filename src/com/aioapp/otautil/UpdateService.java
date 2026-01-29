@@ -13,14 +13,24 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
+import java.util.concurrent.CountDownLatch;
+
+//am startservice -a com.aioapp.otautil.CHECK_GPIO -n com.aioapp.otautil/.UpdateService
+//am startservice -a com.aioapp.otautil.CHECK_UPDATE -n com.aioapp.otautil/.UpdateService
 
 public class UpdateService extends Service {
     private static final String TAG = "OTAService";
+    private static final String GPIO_TAG = "GPIOCheck";
+    private static final String UPDATE_TAG = "UpdateCheck";
     private static final String CHANNEL_ID = "OTA_SERVICE_CHANNEL";
     private static final int FOREGROUND_NOTIFICATION_ID = 1001;
     private static final int UPDATE_NOTIFICATION_ID = 1002;
     private static final String ACTION_START_UPDATE = "com.aioapp.otautil.START_UPDATE";
-    
+    private static final String ACTION_CHECK_UPDATE = "com.aioapp.otautil.CHECK_UPDATE";
+    private static final String ACTION_CHECK_GPIO = "com.aioapp.otautil.CHECK_GPIO";
+    private static final String gpio27_path = "/sys/devices/platform/soc/soc:customer_gpio/gpio27";
+    private static final String gpio127_path = "/sys/devices/platform/soc/soc:customer_gpio/gpio127";
+    private static final String update_path = "/data/ota_package/update.zip";
     // Intent extras for update parameters
     public static final String EXTRA_PAYLOAD_PATH = "EXTRA_PAYLOAD_PATH";
     public static final String EXTRA_OFFSET = "EXTRA_OFFSET";
@@ -48,7 +58,7 @@ public class UpdateService extends Service {
         Log.i(TAG, "Intent action: " + (intent != null ? intent.getAction() : "null"));
         Log.i(TAG, "Expected action: " + ACTION_START_UPDATE);
         
-        if (intent != null && ACTION_START_UPDATE.equals(intent.getAction())) {
+        if (intent != null && ACTION_START_UPDATE.equals(intent.getAction())) { 
             Log.i(TAG, "✓ Update action received - starting OTA update");
             
             // Extract parameters from intent extras
@@ -68,8 +78,47 @@ public class UpdateService extends Service {
                 }
             }
             
-            showUpdateNotification("Starting Update", "Installing OTA update");
-            startUpdate(payloadPath, offset, size, headers);
+            showUpdateNotification("Starting Update", "Waiting for other services...");
+            
+            new Thread(() -> {
+                Log.i(TAG, "Waiting for lock to start update...");
+                ServiceSyncManager.getInstance().getLock().lock();
+                try {
+                    Log.i(TAG, "Lock acquired. Starting update.");
+                    mainHandler.post(() -> showUpdateNotification("Starting Update", "Installing OTA update"));
+                    
+                    CountDownLatch latch = new CountDownLatch(1);
+                    updateManager.setUpdateStateListener((code) -> latch.countDown());
+                    
+                    updateManager.startUpdate(payloadPath, offset, size, headers);
+                    
+                    latch.await(); // Wait for update to complete
+                } catch (InterruptedException e) {
+                    Log.e(TAG, "Update interrupted", e);
+                } finally {
+                    ServiceSyncManager.getInstance().getLock().unlock();
+                    Log.i(TAG, "Update finished, lock released.");
+                }
+            }).start();
+        } else if (intent != null && ACTION_CHECK_GPIO.equals(intent.getAction())) {
+            Log.i(GPIO_TAG, "✓ GPIO check action received");
+            // Check gpio27
+            java.io.File gpioFile27 = new java.io.File(gpio27_path);
+            boolean canRead27 = gpioFile27.canRead();
+            boolean canWrite27 = gpioFile27.canWrite();
+            Log.i(GPIO_TAG, "GPIO27 path: " + gpio27_path + ", canRead: " + canRead27 + ", canWrite: " + canWrite27);
+            // Check gpio127
+            java.io.File gpioFile127 = new java.io.File(gpio127_path);
+            boolean canRead127 = gpioFile127.canRead();
+            boolean canWrite127 = gpioFile127.canWrite();
+            Log.i(GPIO_TAG, "GPIO127 path: " + gpio127_path + ", canRead: " + canRead127 + ", canWrite: " + canWrite127);
+            // Show both in notification
+            String message = "GPIO27 R:" + canRead27 + ",W:" + canWrite27 + "; GPIO127 R:" + canRead127 + ",W:" + canWrite127;
+            showUpdateNotification("GPIO Access", message);
+        } else if (intent != null && ACTION_CHECK_UPDATE.equals(intent.getAction())) {
+            Log.i(UPDATE_TAG, "✓ Update check action received");
+            java.io.File update_file = new java.io.File(update_path);
+            Log.i(UPDATE_TAG, "canRead: " + update_file.canRead() + ", canWrite: " + update_file.canWrite());
         } else {
             Log.w(TAG, "⚠ Action mismatch or intent is null");
         }

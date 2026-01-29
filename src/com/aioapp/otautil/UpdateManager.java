@@ -22,6 +22,11 @@ public class UpdateManager {
     private long size;
     private String[] headers;
     
+    public interface UpdateStateListener {
+        void onUpdateComplete(int errorCode);
+    }
+    private UpdateStateListener listener;
+
     public UpdateManager(Context context, Handler mainHandler) {
         this.context = context;
         this.mainHandler = mainHandler;
@@ -29,6 +34,10 @@ public class UpdateManager {
         this.updateEngine = new UpdateEngine();
     }
     
+    public void setUpdateStateListener(UpdateStateListener listener) {
+        this.listener = listener;
+    }
+
     public void startUpdate(String payloadPath, long offset, long size, String[] headers) {
         Log.i(TAG, "=== Starting OTA Update Process ===");
         
@@ -78,6 +87,9 @@ public class UpdateManager {
                     Log.i(TAG, "✓ Update successful");
                 } else {
                     Log.e(TAG, "✗ Update failed with error code: " + errorCode);
+                }
+                if (listener != null) {
+                    listener.onUpdateComplete(errorCode);
                 }
             }
         };
