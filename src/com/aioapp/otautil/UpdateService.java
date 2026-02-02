@@ -3,7 +3,6 @@ package com.aioapp.otautil;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -13,30 +12,32 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.concurrent.CountDownLatch;
 
-//am startservice -a com.aioapp.otautil.CHECK_GPIO -n com.aioapp.otautil/.UpdateService
-//am startservice -a com.aioapp.otautil.CHECK_UPDATE -n com.aioapp.otautil/.UpdateService
-
 public class UpdateService extends Service {
+    private volatile boolean updateInProgress = false;
     private static final String TAG = "OTAService";
-    private static final String GPIO_TAG = "GPIOCheck";
-    private static final String UPDATE_TAG = "UpdateCheck";
     private static final String CHANNEL_ID = "OTA_SERVICE_CHANNEL";
     private static final int FOREGROUND_NOTIFICATION_ID = 1001;
     private static final int UPDATE_NOTIFICATION_ID = 1002;
-    private static final String ACTION_START_UPDATE = "com.aioapp.otautil.START_UPDATE";
-    private static final String ACTION_CHECK_UPDATE = "com.aioapp.otautil.CHECK_UPDATE";
-    private static final String ACTION_CHECK_GPIO = "com.aioapp.otautil.CHECK_GPIO";
-    private static final String gpio27_path = "/sys/devices/platform/soc/soc:customer_gpio/gpio27";
-    private static final String gpio127_path = "/sys/devices/platform/soc/soc:customer_gpio/gpio127";
+
+    public static final String ACTION_START_UPDATE = "com.aioapp.otautil.START_UPDATE";
+    public static final String ACTION_COPY_UPDATE = "com.aioapp.otautil.COPY_UPDATE";
+
     private static final String update_path = "/data/ota_package/update.zip";
-    // Intent extras for update parameters
+    private static final String update_dir = "/data/ota_package/";
+
     public static final String EXTRA_PAYLOAD_PATH = "EXTRA_PAYLOAD_PATH";
     public static final String EXTRA_OFFSET = "EXTRA_OFFSET";
     public static final String EXTRA_SIZE = "EXTRA_SIZE";
     public static final String EXTRA_HEADERS = "EXTRA_HEADERS";
-    
+
     private Handler mainHandler;
     private UpdateManager updateManager;
     private final IBinder binder = new LocalBinder();
@@ -55,173 +56,176 @@ public class UpdateService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Log.i(TAG, "=== OTA Service StartCommand ===");
-        Log.i(TAG, "Intent action: " + (intent != null ? intent.getAction() : "null"));
-        Log.i(TAG, "Expected action: " + ACTION_START_UPDATE);
-        
-        if (intent != null && ACTION_START_UPDATE.equals(intent.getAction())) { 
+        if (intent == null) return START_STICKY;
+
+        String action = intent.getAction();
+        Log.i(TAG, "Intent action: " + action);
+
+        if (ACTION_START_UPDATE.equals(action)) {
+            if (updateInProgress) {
+                Log.w(TAG, "Update already in progress, ignoring new update intent");
+                showUpdateNotification("Update In Progress", "An update is already running. Please wait.");
+                return START_STICKY;
+            }
+            updateInProgress = true;
             Log.i(TAG, "✓ Update action received - starting OTA update");
-            
-            // Extract parameters from intent extras
+
             String payloadPath = intent.getStringExtra(EXTRA_PAYLOAD_PATH);
             long offset = intent.getLongExtra(EXTRA_OFFSET, 0);
             long size = intent.getLongExtra(EXTRA_SIZE, 0);
             String[] headers = intent.getStringArrayExtra(EXTRA_HEADERS);
-            
-            // Log extracted parameters
-            Log.i(TAG, "Payload path: " + (payloadPath != null ? payloadPath : "null (using default)"));
-            Log.i(TAG, "Offset: " + offset);
-            Log.i(TAG, "Size: " + size);
-            Log.i(TAG, "Headers count: " + (headers != null ? headers.length : 0));
-            if (headers != null && headers.length > 0) {
-                for (int i = 0; i < headers.length; i++) {
-                    Log.i(TAG, "  Header[" + i + "]: " + headers[i]);
-                }
-            }
-            
-            showUpdateNotification("Starting Update", "Waiting for other services...");
-            
+
             new Thread(() -> {
-                Log.i(TAG, "Waiting for lock to start update...");
-                ServiceSyncManager.getInstance().getLock().lock();
+                CountDownLatch latch = new CountDownLatch(1);
+                updateManager.setUpdateStateListener((code) -> {
+                    updateInProgress = false;
+                    if (code == android.os.UpdateEngine.ErrorCodeConstants.SUCCESS) {
+                        mainHandler.post(() -> showUpdateNotification("Update Finished", "Update completed."));
+                    } else {
+                        mainHandler.post(() -> showUpdateNotification("Update Failed", "Error code: " + code));
+                    }
+                    latch.countDown();
+                });
+
+                updateManager.startUpdate(payloadPath, offset, size, headers);
+
                 try {
-                    Log.i(TAG, "Lock acquired. Starting update.");
-                    mainHandler.post(() -> showUpdateNotification("Starting Update", "Installing OTA update"));
-                    
-                    CountDownLatch latch = new CountDownLatch(1);
-                    updateManager.setUpdateStateListener((code) -> latch.countDown());
-                    
-                    updateManager.startUpdate(payloadPath, offset, size, headers);
-                    
-                    latch.await(); // Wait for update to complete
+                    latch.await();
                 } catch (InterruptedException e) {
                     Log.e(TAG, "Update interrupted", e);
-                } finally {
-                    ServiceSyncManager.getInstance().getLock().unlock();
-                    Log.i(TAG, "Update finished, lock released.");
+                    updateInProgress = false;
+                    mainHandler.post(() -> showUpdateNotification("Update Interrupted", e.getMessage()));
                 }
             }).start();
-        } else if (intent != null && ACTION_CHECK_GPIO.equals(intent.getAction())) {
-            Log.i(GPIO_TAG, "✓ GPIO check action received");
-            // Check gpio27
-            java.io.File gpioFile27 = new java.io.File(gpio27_path);
-            boolean canRead27 = gpioFile27.canRead();
-            boolean canWrite27 = gpioFile27.canWrite();
-            Log.i(GPIO_TAG, "GPIO27 path: " + gpio27_path + ", canRead: " + canRead27 + ", canWrite: " + canWrite27);
-            // Check gpio127
-            java.io.File gpioFile127 = new java.io.File(gpio127_path);
-            boolean canRead127 = gpioFile127.canRead();
-            boolean canWrite127 = gpioFile127.canWrite();
-            Log.i(GPIO_TAG, "GPIO127 path: " + gpio127_path + ", canRead: " + canRead127 + ", canWrite: " + canWrite127);
-            // Show both in notification
-            String message = "GPIO27 R:" + canRead27 + ",W:" + canWrite27 + "; GPIO127 R:" + canRead127 + ",W:" + canWrite127;
-            showUpdateNotification("GPIO Access", message);
-        } else if (intent != null && ACTION_CHECK_UPDATE.equals(intent.getAction())) {
-            Log.i(UPDATE_TAG, "✓ Update check action received");
-            java.io.File update_file = new java.io.File(update_path);
-            Log.i(UPDATE_TAG, "canRead: " + update_file.canRead() + ", canWrite: " + update_file.canWrite());
+
+        } else if (ACTION_COPY_UPDATE.equals(action)) {
+            String srcPath = intent.getStringExtra("SRC_PATH");
+            if (srcPath == null) {
+                Log.e(TAG, "No source path provided for move");
+                showUpdateNotification("Move Failed", "No source path provided");
+            } else {
+                copyFileToUpdateDir(srcPath);
+            }
         } else {
-            Log.w(TAG, "⚠ Action mismatch or intent is null");
+            Log.w(TAG, "⚠ Unknown action or intent is null");
         }
-        
+
         return START_STICKY;
     }
 
+private void copyFileToUpdateDir(String srcPath) {
+    File srcFile = new File(srcPath);
+    File destDir = new File(update_dir);
+    File destFile = new File(update_path);
+    try {
+        if (!destDir.exists()) destDir.mkdirs();
+
+        // Copy file manually
+        try (InputStream in = new FileInputStream(srcFile);
+             OutputStream out = new FileOutputStream(destFile)) {
+            byte[] buffer = new byte[4096];
+            int bytesRead;
+            while ((bytesRead = in.read(buffer)) != -1) {
+                out.write(buffer, 0, bytesRead);
+            }
+        }
+
+        // Set chmod 644 on the copied file
+        try {
+            Process chmodProc = Runtime.getRuntime().exec(new String[]{"chmod", "644", destFile.getAbsolutePath()});
+            int result = chmodProc.waitFor();
+            if (result != 0) {
+                Log.w(TAG, "chmod 644 failed for " + destFile.getAbsolutePath());
+            } else {
+                Log.i(TAG, "chmod 644 applied to " + destFile.getAbsolutePath());
+            }
+        } catch (Exception ce) {
+            Log.w(TAG, "Exception during chmod 644", ce);
+        }
+
+        showUpdateNotification("Move Success", "File copied to update.zip");
+        Log.i(TAG, "File copied from " + srcPath + " to " + update_path);
+
+    } catch (Exception e) {
+        Log.e(TAG, "Failed to copy file", e);
+        showUpdateNotification("Move Failed", e.getMessage());
+    }
+}
+
+
     @Override
     public IBinder onBind(Intent intent) {
-        Log.i(TAG, "Service bound");
         return binder;
     }
-    
+
     @Override
     public void onDestroy() {
         Log.i(TAG, "=== OTA Service Destroying ===");
         super.onDestroy();
     }
-    
+
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID,
-                "OTA Update Service",
-                NotificationManager.IMPORTANCE_LOW
+                    CHANNEL_ID,
+                    "OTA Update Service",
+                    NotificationManager.IMPORTANCE_LOW
             );
             NotificationManager notificationManager = getSystemService(NotificationManager.class);
-            if (notificationManager != null) {
-                notificationManager.createNotificationChannel(channel);
-            }
+            if (notificationManager != null) notificationManager.createNotificationChannel(channel);
         }
     }
-    
+
     private void showForegroundNotification() {
-        Notification.Builder builder;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder = new Notification.Builder(this, CHANNEL_ID);
-        } else {
-            builder = new Notification.Builder(this);
-        }
-        
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+
         Notification notification = builder
-            .setContentTitle("OTA Update Service")
-            .setContentText("Service is running and ready for updates")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setOngoing(true)
-            .build();
-        
+                .setContentTitle("OTA Update Service")
+                .setContentText("Service running and ready for updates")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setOngoing(true)
+                .build();
+
         startForeground(FOREGROUND_NOTIFICATION_ID, notification);
-        Log.i(TAG, "Foreground notification shown");
     }
-    
+
     private void showUpdateNotification(String title, String message) {
         NotificationManager notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (notificationManager == null) return;
-        
-        Notification.Builder builder;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder = new Notification.Builder(this, CHANNEL_ID);
-        } else {
-            builder = new Notification.Builder(this);
-        }
-        
-        Notification notification = builder
-            .setContentTitle(title)
-            .setContentText(message)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .build();
-        
-        notificationManager.notify(UPDATE_NOTIFICATION_ID, notification);
-        Log.i(TAG, "Update notification: " + title);
+
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+
+        notificationManager.notify(UPDATE_NOTIFICATION_ID,
+                builder.setContentTitle(title)
+                        .setContentText(message)
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .build());
     }
-    
-    // Binder for local service binding
+
     public class LocalBinder extends Binder {
-        UpdateService getService() {
+        public UpdateService getService() {
             return UpdateService.this;
         }
     }
-    
-    // Public method for external apps/ADB to start update with optional parameters
+
+    // Optional service binding methods
     public void startUpdate(String payloadPath, long offset, long size, String[] headers) {
-        Log.i(TAG, "startUpdate() called via service binding with parameters");
-        showUpdateNotification("Starting Update", "Installing OTA update");
         updateManager.startUpdate(payloadPath, offset, size, headers);
     }
-    
-    // Backward compatibility: overload without parameters
+
     public void startUpdate() {
-        Log.i(TAG, "startUpdate() called via service binding (no parameters)");
-        showUpdateNotification("Starting Update", "Installing OTA update from /data/ota_package/update.zip");
         updateManager.startUpdate(null, 0, 0, null);
     }
-    
-    // Public method for external apps/ADB to reboot device
+
     public void rebootDevice(String reason) {
-        Log.i(TAG, "rebootDevice() called via service binding with reason: " + reason);
         updateManager.rebootDevice(reason);
     }
-    
-    // Reboot with default reason
+
     public void rebootDevice() {
-        Log.i(TAG, "rebootDevice() called via service binding");
         updateManager.rebootDevice();
     }
 }
