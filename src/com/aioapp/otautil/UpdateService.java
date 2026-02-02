@@ -42,6 +42,10 @@ public class UpdateService extends Service {
     private UpdateManager updateManager;
     private final IBinder binder = new LocalBinder();
 
+    public static final String ACTION_REBOOT_DEVICE = "com.aioapp.otautil.REBOOT_DEVICE";
+    public static final String EXTRA_REBOOT_REASON = "EXTRA_REBOOT_REASON";
+
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -106,7 +110,7 @@ public class UpdateService extends Service {
             } else {
                 copyFileToUpdateDir(srcPath);
             }
-        } else {
+        }else {
             Log.w(TAG, "⚠ Unknown action or intent is null");
         }
 
