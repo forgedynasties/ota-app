@@ -7,6 +7,7 @@ import android.os.*;
 import android.util.Log;
 import java.io.File;
 import java.util.concurrent.CountDownLatch;
+import java.io.IOException;
 
 public class UpdateService extends Service {
     private static final String TAG = "OTAService";
@@ -132,50 +133,61 @@ public class UpdateService extends Service {
             return START_STICKY;
         }
 
-    private void checkAndTriggerUpdate() {
-        if (updateInProgress) return;
+private void checkAndTriggerUpdate() {
+    if (updateInProgress) {
+        Log.d(TAG, "Update check skipped: update already in progress.");
+        return;
+    }
 
-        new Thread(() -> {
-            try {
-                acquireWakeLock(60 * 60 * 1000L); // 60 min timeout
+    new Thread(() -> {
+        try {
+            acquireWakeLock(60 * 60 * 1000L);
 
-                String serial = Build.getSerial(); 
-                String buildId = getBuildId();
+            String serial = Build.getSerial(); 
+            String buildId = getBuildId();
 
-                OtaApiService.UpdateData update = apiService.checkUpdateSync(serial, buildId);
+            OtaApiService.UpdateData update = apiService.checkUpdateSync(serial, buildId);
 
-                if (update != null && update.updateAvailable && update.url != null) {
-                    Log.i(TAG, "Update found: " + update.url);
-                    
-                    File targetFile = new File("/data/ota_package/update.zip");
-                    if (targetFile.getParentFile() != null && !targetFile.getParentFile().exists()) {
-                        targetFile.getParentFile().mkdirs();
-                    }
+            if (update != null && update.updateAvailable && update.url != null) {
+                // CRITICAL FIX: Lock the service here before the download starts
+                updateInProgress = true; 
+                Log.i(TAG, "Update found. Locking service and starting download: " + update.url);
+                
+                File tempFile = new File(getCacheDir(), "update_temp.zip");
+                mainHandler.post(() -> showUpdateNotification("System Update", "Downloading..."));
+                
+                // This call is synchronous and takes time
+                apiService.downloadFile(update.url, tempFile);
 
-                    mainHandler.post(() -> showUpdateNotification("System Update", "Downloading..."));
-                    
-                    apiService.downloadFile(update.url, targetFile);
+                finalizeOtaFile(tempFile);
 
-                    // Ensure file is readable by system UpdateEngine
-                    Runtime.getRuntime().exec("chmod 644 " + targetFile.getAbsolutePath()).waitFor();
+                File finalOtaFile = new File("/data/ota_package/update.zip");
+                if (!finalOtaFile.exists()) {
+                    throw new IOException("Final OTA file missing after move operation");
+                }
 
-                    ZipFileParser.OtaUpdateInfo info = ZipFileParser.parse(targetFile.getAbsolutePath());
-                    if (info != null) {
-                        runUpdateThread(info.payloadPath, info.offset, info.size, info.headers);
-                    } else {
-                        Log.e(TAG, "Failed to parse OTA zip.");
-                        releaseWakeLock();
-                    }
+                ZipFileParser.OtaUpdateInfo info = ZipFileParser.parse(finalOtaFile.getAbsolutePath());
+                if (info != null) {
+                    // runUpdateThread will eventually set updateInProgress back to false
+                    runUpdateThread(info.payloadPath, info.offset, info.size, info.headers);
                 } else {
-                    Log.d(TAG, "Device is up to date.");
+                    Log.e(TAG, "Failed to parse OTA zip.");
+                    updateInProgress = false; // Unlock if parsing fails
                     releaseWakeLock();
                 }
-            } catch (Exception e) {
-                Log.e(TAG, "Update cycle error: " + e.getMessage());
+            } else {
+                Log.d(TAG, "Device is up to date.");
+                // Ensure flag remains false (already false, but for clarity)
+                updateInProgress = false; 
                 releaseWakeLock();
             }
-        }).start();
-    }
+        } catch (Exception e) {
+            Log.e(TAG, "Update cycle error: " + e.getMessage());
+            updateInProgress = false; // CRITICAL: Unlock so it can retry later
+            releaseWakeLock();
+        }
+    }).start();
+}
 
     private void runUpdateThread(String path, long offset, long size, String[] headers) {
         updateInProgress = true;
@@ -272,6 +284,33 @@ public class UpdateService extends Service {
             // Fallback if the property can't be read
             return Build.ID; 
         }
+    }
+
+    public void finalizeOtaFile(File downloadedFile) {
+        try {
+            File otaDirectory = new File("/data/ota_package");
+            if (!otaDirectory.exists()) {
+                // As a system app, you can try to create this
+                executeCommand("mkdir -p /data/ota_package");
+            }
+
+            // Move the file
+            executeCommand("mv " + downloadedFile.getAbsolutePath() + " /data/ota_package/update.zip");
+            
+            // Fix permissions so UpdateEngine can read it
+            executeCommand("chmod 644 /data/ota_package/update.zip");
+            executeCommand("chown system:cache /data/ota_package/update.zip");
+
+            Log.d("OTAService", "File moved and permissions set successfully.");
+        } catch (Exception e) {
+            Log.e("OTAService", "Failed to finalize file: " + e.getMessage());
+        }
+    }
+
+    private void executeCommand(String command) throws Exception {
+        // Use "sh" instead of "su" for system-signed apps
+        java.lang.Process process = Runtime.getRuntime().exec(new String[]{"sh", "-c", command});
+        process.waitFor();
     }
 
     @Override
