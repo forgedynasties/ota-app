@@ -94,23 +94,26 @@ public class UpdateService extends Service {
     }
 
     private final Runnable pollRunnable = new Runnable() {
-            @Override
-            public void run() {
-                // Re-sync config from S3 on every poll to pick up server IP changes
+        @Override
+        public void run() {
+            // Only start a new poll if one isn't already running/updating
+            if (!updateInProgress) {
                 new Thread(() -> {
-                    if (!updateInProgress && isNetworkAvailable()) {
+                    if (isNetworkAvailable()) {
                         Log.d(TAG, "Syncing remote config before poll...");
                         apiService.loadRemoteConfig(DISCOVERY_URL);
-                        
                         performPoll();
                         checkAndTriggerUpdate();
                     }
-                    
-                    // Use the potentially updated interval from the new config
+                    // Schedule next run only AFTER this one finishes or skips
                     mainHandler.postDelayed(pollRunnable, apiService.getPollInterval());
                 }).start();
+            } else {
+                // If update is in progress, just check again in a minute
+                mainHandler.postDelayed(pollRunnable, 60000);
             }
-        };
+        }
+    };
 
     @Override
         public int onStartCommand(Intent intent, int flags, int startId) {
@@ -134,13 +137,14 @@ public class UpdateService extends Service {
         }
 
 private void checkAndTriggerUpdate() {
-    if (updateInProgress) {
-        Log.d(TAG, "Update check skipped: update already in progress.");
-        return;
-    }
+    if (updateInProgress) return;
 
     new Thread(() -> {
+        File tempFile = new File(getCacheDir(), "update_temp.zip");
+        boolean successHandover = false;
+
         try {
+            updateInProgress = true; 
             acquireWakeLock(60 * 60 * 1000L);
 
             String serial = Build.getSerial(); 
@@ -149,42 +153,37 @@ private void checkAndTriggerUpdate() {
             OtaApiService.UpdateData update = apiService.checkUpdateSync(serial, buildId);
 
             if (update != null && update.updateAvailable && update.url != null) {
-                // CRITICAL FIX: Lock the service here before the download starts
-                updateInProgress = true; 
-                Log.i(TAG, "Update found. Locking service and starting download: " + update.url);
-                
-                File tempFile = new File(getCacheDir(), "update_temp.zip");
                 mainHandler.post(() -> showUpdateNotification("System Update", "Downloading..."));
                 
-                // This call is synchronous and takes time
+                // Download and finalize file
                 apiService.downloadFile(update.url, tempFile);
-
                 finalizeOtaFile(tempFile);
 
                 File finalOtaFile = new File("/data/ota_package/update.zip");
-                if (!finalOtaFile.exists()) {
-                    throw new IOException("Final OTA file missing after move operation");
-                }
+                if (!finalOtaFile.exists()) throw new IOException("OTA file move failed");
 
-                ZipFileParser.OtaUpdateInfo info = ZipFileParser.parse(finalOtaFile.getAbsolutePath());
-                if (info != null) {
-                    // runUpdateThread will eventually set updateInProgress back to false
-                    runUpdateThread(info.payloadPath, info.offset, info.size, info.headers);
-                } else {
-                    Log.e(TAG, "Failed to parse OTA zip.");
-                    updateInProgress = false; // Unlock if parsing fails
-                    releaseWakeLock();
-                }
+                // HAND-OFF: Use metadata from API instead of parsing the Zip
+                Log.i(TAG, "Starting UpdateEngine with API-provided metadata.");
+                successHandover = true; 
+                
+                runUpdateThread(
+                    "file://" + finalOtaFile.getAbsolutePath(),
+                    update.payloadOffset,
+                    update.payloadSize,
+                    update.payloadHeaders
+                );
+
             } else {
-                Log.d(TAG, "Device is up to date.");
-                // Ensure flag remains false (already false, but for clarity)
-                updateInProgress = false; 
-                releaseWakeLock();
+                Log.d(TAG, "No update available.");
             }
         } catch (Exception e) {
-            Log.e(TAG, "Update cycle error: " + e.getMessage());
-            updateInProgress = false; // CRITICAL: Unlock so it can retry later
-            releaseWakeLock();
+            Log.e(TAG, "Update error: " + e.getMessage());
+            if (tempFile.exists()) tempFile.delete();
+        } finally {
+            if (!successHandover) {
+                updateInProgress = false;
+                releaseWakeLock();
+            }
         }
     }).start();
 }
@@ -193,10 +192,11 @@ private void checkAndTriggerUpdate() {
         updateInProgress = true;
         new Thread(() -> {
             CountDownLatch latch = new CountDownLatch(1);
+            
             updateManager.setUpdateStateListener((code) -> {
                 updateInProgress = false;
                 if (code == android.os.UpdateEngine.ErrorCodeConstants.SUCCESS) {
-                    mainHandler.post(() -> showUpdateNotification("Apply Complete", "Rebooting to finish update..."));
+                    mainHandler.post(() -> showUpdateNotification("Apply Complete", "Rebooting..."));
                     SystemClock.sleep(3000);
                     updateManager.rebootDevice("recovery");
                 } else {
@@ -207,9 +207,19 @@ private void checkAndTriggerUpdate() {
             });
 
             Log.i(TAG, "Handing off to UpdateEngine...");
-            updateManager.startUpdate(path, offset, size, headers);
+            try {
+                updateManager.startUpdate(path, offset, size, headers);
+            } catch (Exception e) {
+                Log.e(TAG, "UpdateManager crashed during start", e);
+                updateInProgress = false;
+                releaseWakeLock();
+                latch.countDown(); // Prevent thread hang
+            }
             
-            try { latch.await(); } catch (InterruptedException ignored) {}
+            try { 
+                // Add a timeout if desired, or just await
+                latch.await(); 
+            } catch (InterruptedException ignored) {}
         }).start();
     }
 

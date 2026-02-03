@@ -38,30 +38,21 @@ public class UpdateManager {
         this.listener = listener;
     }
 
+    // Inside UpdateManager.java
     public void startUpdate(String payloadPath, long offset, long size, String[] headers) {
         Log.i(TAG, "=== Starting OTA Update Process ===");
         
-        // Use provided parameters or defaults
-        this.payloadPath = (payloadPath != null) ? payloadPath : ("file://" + OTA_PACKAGE_PATH);
+        // Default to the known local path if null is provided
+        if (payloadPath == null) {
+            this.payloadPath = "file://" + OTA_PACKAGE_PATH;
+        } else {
+            this.payloadPath = payloadPath.startsWith("file://") ? payloadPath : "file://" + payloadPath;
+        }
+        
         this.offset = offset;
         this.size = size;
         this.headers = (headers != null) ? headers : new String[]{};
-        
-        // Ensure proper format for file path
-        if (this.payloadPath != null && !this.payloadPath.startsWith("file://")) {
-            this.payloadPath = "file://" + this.payloadPath;
-        }
-        
-        Log.i(TAG, "Payload path: " + this.payloadPath);
-        Log.i(TAG, "Offset: " + this.offset);
-        Log.i(TAG, "Size: " + this.size);
-        Log.i(TAG, "Headers count: " + this.headers.length);
-        if (this.headers.length > 0) {
-            for (int i = 0; i < this.headers.length; i++) {
-                Log.i(TAG, "  Header[" + i + "]: " + this.headers[i]);
-            }
-        }
-        
+
         applyUpdateEngine();
     }
     

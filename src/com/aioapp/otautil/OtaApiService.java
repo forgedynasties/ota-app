@@ -17,6 +17,10 @@ public class OtaApiService {
     public static class UpdateData {
         public String url;
         public boolean updateAvailable;
+        // New metadata fields from API
+        public long payloadOffset;
+        public long payloadSize;
+        public String[] payloadHeaders;
     }
 
     public long getPollInterval() { return pollInterval; }
@@ -53,11 +57,27 @@ public class OtaApiService {
         String response = checkUpdate(serial, buildId);
         JSONObject json = new JSONObject(response);
         UpdateData data = new UpdateData();
+        
         data.updateAvailable = json.optBoolean("update_available", false);
         data.url = json.optString("update_url", null);
+        
+        if (data.updateAvailable) {
+            data.payloadOffset = json.optLong("payload_offset", 0);
+            data.payloadSize = json.optLong("payload_size", 0);
+            
+            // Parse headers array
+            org.json.JSONArray headersJson = json.optJSONArray("payload_headers");
+            if (headersJson != null) {
+                data.payloadHeaders = new String[headersJson.length()];
+                for (int i = 0; i < headersJson.length(); i++) {
+                    data.payloadHeaders[i] = headersJson.getString(i);
+                }
+            } else {
+                data.payloadHeaders = new String[0];
+            }
+        }
         return data;
     }
-
     public String pollDevice(String serial, String buildId) throws Exception {
         JSONObject json = new JSONObject();
         json.put("serial_number", serial);
