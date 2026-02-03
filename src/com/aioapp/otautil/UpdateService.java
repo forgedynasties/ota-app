@@ -2,6 +2,7 @@ package com.aioapp.otautil;
 
 import android.app.*;
 import android.content.*;
+import android.net.*;
 import android.os.*;
 import android.util.Log;
 import java.io.File;
@@ -27,7 +28,29 @@ public class UpdateService extends Service {
     private UpdateManager updateManager;
     private OtaApiService apiService;
     private PowerManager.WakeLock wakeLock;
+    private ConnectivityManager connectivityManager;
     private volatile boolean updateInProgress = false;
+    private boolean configLoaded = false;
+
+    // The Network Callback listener
+    private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
+        @Override
+        public void onAvailable(Network network) {
+            Log.i(TAG, "Network connection detected. Initializing OTA lifecycle...");
+            if (!configLoaded) {
+                startAutomatedLifecycle();
+            } else {
+                // If already loaded, just trigger an immediate poll
+                mainHandler.removeCallbacks(pollRunnable);
+                mainHandler.post(pollRunnable);
+            }
+        }
+
+        @Override
+        public void onLost(Network network) {
+            Log.w(TAG, "Network connection lost.");
+        }
+    };
 
     @Override
     public void onCreate() {
@@ -36,74 +59,106 @@ public class UpdateService extends Service {
         mainHandler = new Handler(Looper.getMainLooper());
         updateManager = new UpdateManager(this, mainHandler);
         apiService = new OtaApiService();
+        connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         
         createNotificationChannel();
         showForegroundNotification();
         
-        // Start the automated background lifecycle (Discovery -> Poll)
-        startAutomatedLifecycle();
+        // Register the "Pro" method: Listen for internet availability
+        registerNetworkWatcher();
+    }
+
+    private void registerNetworkWatcher() {
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                .build();
+        connectivityManager.registerNetworkCallback(request, networkCallback);
     }
 
     private void startAutomatedLifecycle() {
         new Thread(() -> {
-            // 1. Fetch dynamic config (IP, Port, Poll Interval)
-            apiService.loadRemoteConfig(DISCOVERY_URL);
-            // 2. Schedule and run first check immediately
-            mainHandler.post(pollRunnable);
+            try {
+                Log.d(TAG, "Fetching remote config from S3...");
+                apiService.loadRemoteConfig(DISCOVERY_URL);
+                configLoaded = true;
+                // Schedule and run first check immediately
+                mainHandler.post(pollRunnable);
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to load discovery config: " + e.getMessage());
+                // Retry config load in 1 minute if it failed
+                mainHandler.postDelayed(this::startAutomatedLifecycle, 60000);
+            }
         }).start();
     }
 
     private final Runnable pollRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (!updateInProgress) {
-                performPoll();
-                checkAndTriggerUpdate();
+            @Override
+            public void run() {
+                // Re-sync config from S3 on every poll to pick up server IP changes
+                new Thread(() -> {
+                    if (!updateInProgress && isNetworkAvailable()) {
+                        Log.d(TAG, "Syncing remote config before poll...");
+                        apiService.loadRemoteConfig(DISCOVERY_URL);
+                        
+                        performPoll();
+                        checkAndTriggerUpdate();
+                    }
+                    
+                    // Use the potentially updated interval from the new config
+                    mainHandler.postDelayed(pollRunnable, apiService.getPollInterval());
+                }).start();
             }
-            // Re-queue based on interval fetched from JSON config
-            mainHandler.postDelayed(this, apiService.getPollInterval());
-        }
-    };
+        };
 
     @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_REBOOT_DEVICE.equals(intent.getAction())) {
-            String reason = intent.getStringExtra(EXTRA_REBOOT_REASON);
-            updateManager.rebootDevice(reason != null ? reason : "recovery");
+        public int onStartCommand(Intent intent, int flags, int startId) {
+            // Log what we received
+            String action = (intent != null) ? intent.getAction() : "SERVICE_RESTARTED_BY_SYSTEM";
+            Log.i(TAG, "=== OTA Service StartCommand === Action: " + action);
+
+            // If intent is null (system restart) or specifically our boot start, 
+            // check if network is already up so we don't wait for a callback that may never come.
+            if (intent == null || action == null || action.equals("com.aioapp.otautil.START_AUTO_CHECK")) {
+                if (isNetworkAvailable() && !configLoaded) {
+                    Log.i(TAG, "Network already available. Manually triggering lifecycle.");
+                    startAutomatedLifecycle();
+                }
+            } else if (ACTION_REBOOT_DEVICE.equals(action)) {
+                String reason = intent.getStringExtra(EXTRA_REBOOT_REASON);
+                updateManager.rebootDevice(reason != null ? reason : "recovery");
+            }
+
+            return START_STICKY;
         }
-        return START_STICKY;
-    }
 
     private void checkAndTriggerUpdate() {
         if (updateInProgress) return;
 
         new Thread(() -> {
             try {
-                // Prevent CPU from sleeping during discovery and download
-                acquireWakeLock(30 * 60 * 1000L); // 30 min timeout
+                acquireWakeLock(60 * 60 * 1000L); // 60 min timeout
 
                 String serial = Build.getSerial(); 
-                String buildId = Build.DISPLAY;
+                String buildId = getBuildId();
 
                 OtaApiService.UpdateData update = apiService.checkUpdateSync(serial, buildId);
 
                 if (update != null && update.updateAvailable && update.url != null) {
-                    Log.i(TAG, "Update available! Starting download: " + update.url);
+                    Log.i(TAG, "Update found: " + update.url);
                     
                     File targetFile = new File("/data/ota_package/update.zip");
                     if (targetFile.getParentFile() != null && !targetFile.getParentFile().exists()) {
                         targetFile.getParentFile().mkdirs();
                     }
 
-                    mainHandler.post(() -> showUpdateNotification("OTA", "Downloading system update..."));
+                    mainHandler.post(() -> showUpdateNotification("System Update", "Downloading..."));
                     
-                    // Resume-capable download
                     apiService.downloadFile(update.url, targetFile);
 
-                    // Set permissions for UpdateEngine
+                    // Ensure file is readable by system UpdateEngine
                     Runtime.getRuntime().exec("chmod 644 " + targetFile.getAbsolutePath()).waitFor();
 
-                    // Parse ZIP for payload metadata
                     ZipFileParser.OtaUpdateInfo info = ZipFileParser.parse(targetFile.getAbsolutePath());
                     if (info != null) {
                         runUpdateThread(info.payloadPath, info.offset, info.size, info.headers);
@@ -112,12 +167,11 @@ public class UpdateService extends Service {
                         releaseWakeLock();
                     }
                 } else {
-                    Log.d(TAG, "No update available.");
+                    Log.d(TAG, "Device is up to date.");
                     releaseWakeLock();
                 }
             } catch (Exception e) {
-                Log.e(TAG, "Update check failed: " + e.getMessage());
-                updateInProgress = false; 
+                Log.e(TAG, "Update cycle error: " + e.getMessage());
                 releaseWakeLock();
             }
         }).start();
@@ -130,12 +184,12 @@ public class UpdateService extends Service {
             updateManager.setUpdateStateListener((code) -> {
                 updateInProgress = false;
                 if (code == android.os.UpdateEngine.ErrorCodeConstants.SUCCESS) {
-                    mainHandler.post(() -> showUpdateNotification("Success", "Applying update, rebooting..."));
+                    mainHandler.post(() -> showUpdateNotification("Apply Complete", "Rebooting to finish update..."));
                     SystemClock.sleep(3000);
                     updateManager.rebootDevice("recovery");
                 } else {
-                    mainHandler.post(() -> showUpdateNotification("Update Failed", "Error Code: " + code));
-                    releaseWakeLock(); // Release lock on failure
+                    mainHandler.post(() -> showUpdateNotification("Update Failed", "Code: " + code));
+                    releaseWakeLock();
                 }
                 latch.countDown();
             });
@@ -143,23 +197,28 @@ public class UpdateService extends Service {
             Log.i(TAG, "Handing off to UpdateEngine...");
             updateManager.startUpdate(path, offset, size, headers);
             
-            try { 
-                latch.await(); 
-            } catch (InterruptedException e) {
-                updateInProgress = false;
-                releaseWakeLock();
-            }
+            try { latch.await(); } catch (InterruptedException ignored) {}
         }).start();
     }
 
     private void performPoll() {
-        new Thread(() -> {
             try {
-                apiService.pollDevice(Build.getSerial(), Build.DISPLAY);
+                // Build.getSerial() requires READ_PRIVILEGED_PHONE_STATE or being a system app
+                String serial = Build.getSerial();
+                String buildId = getBuildId(); // Calls your reflection method below
+                
+                Log.d(TAG, "Sending heartbeat for " + serial + " (" + buildId + ")");
+                apiService.pollDevice(serial, buildId);
             } catch (Exception e) {
-                Log.e(TAG, "Heartbeat poll failed: " + e.getMessage());
+                Log.e(TAG, "Heartbeat failed: " + e.getMessage());
             }
-        }).start();
+        }
+
+    private boolean isNetworkAvailable() {
+        Network activeNetwork = connectivityManager.getActiveNetwork();
+        if (activeNetwork == null) return false;
+        NetworkCapabilities caps = connectivityManager.getNetworkCapabilities(activeNetwork);
+        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
     }
 
     private void acquireWakeLock(long timeout) {
@@ -167,17 +226,11 @@ public class UpdateService extends Service {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OTAUploader:WorkLock");
         }
-        if (!wakeLock.isHeld()) {
-            wakeLock.acquire(timeout);
-            Log.d(TAG, "WakeLock acquired.");
-        }
+        if (!wakeLock.isHeld()) wakeLock.acquire(timeout);
     }
 
     private void releaseWakeLock() {
-        if (wakeLock != null && wakeLock.isHeld()) {
-            wakeLock.release();
-            Log.d(TAG, "WakeLock released.");
-        }
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
     }
 
     private void createNotificationChannel() {
@@ -192,7 +245,7 @@ public class UpdateService extends Service {
                 new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
         
         startForeground(FOREGROUND_NOTIFICATION_ID, builder
-                .setContentTitle("OTA Service Active")
+                .setContentTitle("Automated OTA Active")
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setOngoing(true)
                 .build());
@@ -210,8 +263,20 @@ public class UpdateService extends Service {
                 .build());
     }
 
+    private String getBuildId() {
+        try {
+            Class<?> systemProperties = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method get = systemProperties.getMethod("get", String.class);
+            return (String) get.invoke(null, "ro.build.id");
+        } catch (Exception e) {
+            // Fallback if the property can't be read
+            return Build.ID; 
+        }
+    }
+
     @Override
     public void onDestroy() {
+        if (connectivityManager != null) connectivityManager.unregisterNetworkCallback(networkCallback);
         releaseWakeLock();
         super.onDestroy();
     }
