@@ -12,6 +12,7 @@ import java.io.IOException;
 /**
  * Optimized for Android 15 (SDK 35).
  * Handles automated OTA lifecycle including discovery, polling, and UpdateEngine hand-off.
+ * Now includes user-interactive reboot prompting.
  */
 public class UpdateService extends Service {
     private static final String TAG = "OTAService";
@@ -19,6 +20,7 @@ public class UpdateService extends Service {
     
     public static final String ACTION_REBOOT_DEVICE = "com.aioapp.otautil.REBOOT_DEVICE";
     public static final String ACTION_START_AUTO_CHECK = "com.aioapp.otautil.START_AUTO_CHECK";
+    public static final String ACTION_SHOW_PROMPT = "com.aioapp.otautil.SHOW_REBOOT_PROMPT";
 
     private static final String CHANNEL_ID = "OTA_SYSTEM_UPDATE";
     private static final int FOREGROUND_NOTIFICATION_ID = 1001;
@@ -55,8 +57,7 @@ public class UpdateService extends Service {
         
         createNotificationChannel();
         
-        // SDK 35: Start foreground immediately. 
-        // Note: Ensure your AndroidManifest specifies android:foregroundServiceType
+        // SDK 35: Start foreground immediately with dataSync type
         startForeground(FOREGROUND_NOTIFICATION_ID, buildNotification("Monitoring system status", -1));
         
         registerNetworkWatcher();
@@ -78,7 +79,8 @@ public class UpdateService extends Service {
     }
 
     private void startAutomatedLifecycle() {
-        Thread.ofVirtual().start(() -> { // Leveraging Virtual Threads if available, else new Thread()
+        // Using a standard thread for compatibility; can be swapped for Virtual Threads if on specific JVMs
+        new Thread(() -> {
             try {
                 apiService.loadRemoteConfig(DISCOVERY_URL);
                 configLoaded = true;
@@ -87,7 +89,7 @@ public class UpdateService extends Service {
                 Log.e(TAG, "Config load failed: " + e.getMessage());
                 mainHandler.postDelayed(this::startAutomatedLifecycle, 60000);
             }
-        });
+        }).start();
     }
 
     private final Runnable pollRunnable = new Runnable() {
@@ -111,14 +113,36 @@ public class UpdateService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = (intent != null) ? intent.getAction() : "RESTART";
+        Log.d(TAG, "Service onStartCommand: " + action);
         
         if (ACTION_REBOOT_DEVICE.equals(action)) {
             updateManager.rebootDevice(null);
+        } else if (ACTION_SHOW_PROMPT.equals(action)) {
+            launchRebootActivity();
         } else if (ACTION_START_AUTO_CHECK.equals(action) && isNetworkAvailable() && !configLoaded) {
             startAutomatedLifecycle();
         }
 
         return START_STICKY;
+    }
+
+    /**
+     * Triggers the UI Activity to show the reboot dialog.
+     * Uses Android 15 compliant Background Activity Start settings.
+     */
+    private void launchRebootActivity() {
+        Intent intent = new Intent(this, RebootPromptActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        
+        ActivityOptions options = ActivityOptions.makeBasic();
+        // Required for Android 15 background launches
+        options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+        
+        try {
+            startActivity(intent, options.toBundle());
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to launch reboot activity: " + e.getMessage());
+        }
     }
 
     private void checkAndTriggerUpdate() {
@@ -130,7 +154,7 @@ public class UpdateService extends Service {
 
             try {
                 updateInProgress = true; 
-                acquireWakeLock(3600000L); // 1 hour
+                acquireWakeLock(7200000L); // 1 hour
 
                 OtaApiService.UpdateData update = apiService.checkUpdateSync(Build.getSerial(), getBuildId());
 
@@ -164,22 +188,31 @@ public class UpdateService extends Service {
         new Thread(() -> {
             CountDownLatch latch = new CountDownLatch(1);
             
-            updateManager.setUpdateStateListener((code) -> {
-                updateInProgress = false;
-                if (code == android.os.UpdateEngine.ErrorCodeConstants.SUCCESS) {
-                    mainHandler.post(() -> updateStatus("Install complete. Rebooting...", -1));
-                    SystemClock.sleep(3000);
-                    updateManager.rebootDevice(null);
-                } else {
-                    mainHandler.post(() -> updateStatus("Install error: " + code, -1));
-                    releaseWakeLock();
+            updateManager.setUpdateStateListener(new UpdateManager.UpdateStateListener() {
+                @Override
+                public void onStatusUpdate(int status, float percent) {
+                    int progress = Math.round(percent * 100);
+                    updateStatus("Installing system update...", progress);
                 }
-                latch.countDown();
+
+                @Override
+                public void onUpdateComplete(int code) {
+                    updateInProgress = false;
+                    if (code == android.os.UpdateEngine.ErrorCodeConstants.SUCCESS) {
+                        mainHandler.post(() -> {
+                            updateStatus("Update ready. Reboot required.", -1);
+                            launchRebootActivity();
+                        });
+                    } else {
+                        mainHandler.post(() -> updateStatus("Install error: " + code, -1));
+                        releaseWakeLock();
+                    }
+                    latch.countDown();
+                }
             });
 
             try {
                 updateManager.startUpdate(path, offset, size, headers);
-                mainHandler.post(() -> updateStatus("Installing system update...", 50));
             } catch (Exception e) {
                 updateInProgress = false;
                 releaseWakeLock();
@@ -204,7 +237,10 @@ public class UpdateService extends Service {
     }
 
     private void updateStatus(String text, int progress) {
-        getSystemService(NotificationManager.class).notify(FOREGROUND_NOTIFICATION_ID, buildNotification(text, progress));
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm != null) {
+            nm.notify(FOREGROUND_NOTIFICATION_ID, buildNotification(text, progress));
+        }
     }
 
     private void performPoll() {
@@ -261,18 +297,4 @@ public class UpdateService extends Service {
     @Override
     public IBinder onBind(Intent intent) { return binder; }
     public class LocalBinder extends Binder { public UpdateService getService() { return UpdateService.this; } }
-}
-
-/**
- * Simple helper to access SystemProperties via reflection.
- */
-class SystemPropertiesProxy {
-    public static String get(String key, String def) {
-        try {
-            Class<?> c = Class.forName("android.os.SystemProperties");
-            return (String) c.getMethod("get", String.class, String.class).invoke(null, key, def);
-        } catch (Exception e) {
-            return def;
-        }
-    }
 }

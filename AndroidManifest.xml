@@ -31,5 +31,12 @@
             android:exported="true"
             android:foregroundServiceType="dataSync" />
             
+        <activity 
+            android:name=".RebootPromptActivity"
+            android:theme="@android:style/Theme.DeviceDefault.Light.Dialog.NoActionBar"
+            android:launchMode="singleInstance"
+            android:excludeFromRecents="true"
+            android:exported="false">
+        </activity>
     </application>
 </manifest>
