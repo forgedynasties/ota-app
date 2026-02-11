@@ -6,6 +6,7 @@ import android.os.PowerManager;
 import android.os.UpdateEngine;
 import android.os.UpdateEngineCallback;
 import android.util.Log;
+import java.util.concurrent.CountDownLatch;
 
 /**
  * UpdateManager interfaces directly with the Android UpdateEngine.
@@ -115,5 +116,30 @@ public class UpdateManager {
 
     public void rebootDevice() {
         rebootDevice(null);
+    }
+
+    public int getCurrentStatus() {
+        // We create a temporary callback just to snag the current status
+        final int[] currentStatus = {0}; // default to IDLE
+        final CountDownLatch latch = new CountDownLatch(1);
+        
+        UpdateEngineCallback statusCheckCallback = new UpdateEngineCallback() {
+            @Override
+            public void onStatusUpdate(int status, float percent) {
+                currentStatus[0] = status;
+                latch.countDown();
+            }
+            @Override
+            public void onPayloadApplicationComplete(int errorCode) {}
+        };
+
+        updateEngine.bind(statusCheckCallback);
+        try {
+            latch.await(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {}
+        
+        // Unbind immediately after check to keep it clean
+        updateEngine.unbind(); 
+        return currentStatus[0];
     }
 }
