@@ -1,5 +1,5 @@
 android_app {
-    name: "AB_OTATEST",
+    name: "ota",
     srcs: ["src/**/*.java"],
     certificate: "platform",
     privileged: true,
