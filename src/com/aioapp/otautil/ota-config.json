@@ -1,0 +1,13 @@
+{
+  "server_config": {
+    "api_base_url": "http://18.237.229.116:8000"
+  },
+  "app_behavior": {
+    "poll_interval_ms": 30000,
+    "reboot_policy": {
+      "force_reboot": false,
+      "window_start_hour": 2,
+      "window_end_hour": 5
+    }
+  }
+}

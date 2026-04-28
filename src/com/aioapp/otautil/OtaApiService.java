@@ -12,7 +12,14 @@ public class OtaApiService {
     
     // Fallback values if discovery fails
     private String activeBaseUrl = "http://10.32.0.61:8000";
-    private long pollInterval = 300000; 
+    private long pollInterval = 300000;
+    private boolean forceReboot = false;
+    private int windowStartHour = 2;
+    private int windowEndHour = 5;
+
+    public boolean shouldForceReboot() { return forceReboot; }
+    public int getWindowStartHour() { return windowStartHour; }
+    public int getWindowEndHour() { return windowEndHour; }
 
     public static class UpdateData {
         public String url;
@@ -45,8 +52,15 @@ public class OtaApiService {
                 
                 JSONObject behavior = root.getJSONObject("app_behavior");
                 this.pollInterval = behavior.getLong("poll_interval_ms");
+            
+                if (behavior.has("reboot_policy")) {
+                JSONObject policy = behavior.getJSONObject("reboot_policy");
+                this.forceReboot = policy.optBoolean("force_reboot", false);
+                this.windowStartHour = policy.optInt("window_start_hour", 2);
+                this.windowEndHour = policy.optInt("window_end_hour", 5);
+                }
                 
-                Log.i(TAG, "Config Loaded - URL: " + activeBaseUrl + " | Interval: " + pollInterval);
+                Log.i(TAG, "Config Loaded - URL: " + activeBaseUrl + " | Interval: " + pollInterval + "ms | Force Reboot: " + forceReboot + " | Window: " + windowStartHour + "-" + windowEndHour);
             }
         } catch (Exception e) {
             Log.e(TAG, "Discovery failed, using defaults: " + e.getMessage());

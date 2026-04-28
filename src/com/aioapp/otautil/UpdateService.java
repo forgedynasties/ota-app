@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.*;
 import android.net.*;
 import android.os.*;
+import android.provider.Settings;
 import android.util.Log;
 import java.io.File;
 import java.util.concurrent.CountDownLatch;
@@ -117,7 +118,20 @@ public class UpdateService extends Service {
         Log.d(TAG, "Service onStartCommand: " + action);
         
         if (ACTION_REBOOT_DEVICE.equals(action)) {
-            updateManager.rebootDevice(null);
+            Log.i(TAG, "Deep Doze Alarm triggered reboot.");
+            
+            // Create a temporary wake lock to ensure the CPU doesn't sleep 
+            // before the reboot command hits the kernel
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            PowerManager.WakeLock rebootLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK, "OTA:RebootExecutionLock");
+            
+            rebootLock.acquire(5000L); // Hold for 5 seconds max
+            try {
+                updateManager.rebootDevice();
+            } finally {
+                if (rebootLock.isHeld()) rebootLock.release();
+            }
         } else if (ACTION_SHOW_PROMPT.equals(action)) {
             launchRebootActivity();
         } else if (ACTION_START_AUTO_CHECK.equals(action) && isNetworkAvailable() && !configLoaded) {
@@ -152,11 +166,10 @@ public class UpdateService extends Service {
         // 1. Prevent re-downloading if we are already sitting on a completed update
         // Status 6 = UPDATED_NEED_REBOOT
         if (updateManager.getCurrentStatus() == 6) {
-            Log.i(TAG, "Device already has an update applied and is pending reboot. Skipping download.");
-            mainHandler.post(() -> {
-                updateStatus("Installation complete. Rebooting now...", -1);
+            if (apiService.shouldForceReboot() || isInsideRebootWindow()) {
+                updateStatus("Applying update. Rebooting...", -1);
                 updateManager.rebootDevice();
-            });
+            }
             return;
         }
 
@@ -220,18 +233,23 @@ public class UpdateService extends Service {
                 public void onUpdateComplete(int code) {
                     updateInProgress = false;
                     if (code == android.os.UpdateEngine.ErrorCodeConstants.SUCCESS) {
-                        Log.i(TAG, "UpdateEngine SUCCESS. Triggering immediate reboot.");
                         mainHandler.post(() -> {
-                            updateStatus("Update installed. Restarting...", -1);
-                            // Force immediate reboot to switch slots
-                            updateManager.rebootDevice(); 
+                            boolean force = apiService.shouldForceReboot();
+                            boolean inWindow = isInsideRebootWindow();
+
+                            if (force || inWindow) {
+                                updateStatus("Update installed. Restarting...", -1);
+                                updateManager.rebootDevice();
+                            } else {
+                                // Change notification to show scheduled time
+                                String scheduleMsg = "Scheduled restart at " + apiService.getWindowStartHour() + ":00 AM";
+                                updateStatus(scheduleMsg, -1);
+                                
+                                // Set the AlarmManager
+                                scheduleWindowedReboot();
+                            }
                         });
-                    } else {
-                        Log.e(TAG, "UpdateEngine failed with code: " + code);
-                        mainHandler.post(() -> updateStatus("Install error: " + code, -1));
-                        releaseWakeLock();
                     }
-                    latch.countDown();
                 }
             });
 
@@ -255,13 +273,29 @@ public class UpdateService extends Service {
     private Notification buildNotification(String text, int progress) {
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("System Update")
-                .setContentText(text)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_SERVICE);
 
-        if (progress >= 0) builder.setProgress(100, progress, false);
+        if (text.contains("Downloading")) {
+            builder.setContentText(text);
+            builder.setSmallIcon(android.R.drawable.stat_sys_download);
+            builder.setProgress(100, Math.max(0, progress), false);
+        } else if (text.contains("Installing")) {
+            builder.setContentText(text);
+            builder.setSmallIcon(android.R.drawable.stat_sys_upload);
+            builder.setProgress(100, Math.max(0, progress), false);
+        } else if (text.contains("Restarting") || text.contains("Reboot")) {
+            builder.setContentText(text);
+            builder.setSmallIcon(android.R.drawable.ic_lock_power_off);
+            builder.setProgress(0, 0, false);
+        } else {
+            // Force the text to "System up to date" for any other state (Idle, Errors, etc.)
+            builder.setContentText("System up to date");
+            builder.setSmallIcon(R.drawable.ic_system_update);
+            builder.setProgress(0, 0, false);
+        }
+
         return builder.build();
     }
 
@@ -326,4 +360,92 @@ public class UpdateService extends Service {
     @Override
     public IBinder onBind(Intent intent) { return binder; }
     public class LocalBinder extends Binder { public UpdateService getService() { return UpdateService.this; } }
+
+    private boolean isInsideRebootWindow() {
+        int currentHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        int start = apiService.getWindowStartHour();
+        int end = apiService.getWindowEndHour();
+
+        if (start <= end) {
+            return currentHour >= start && currentHour < end;
+        } else {
+            // Handles overnight windows (e.g., 10 PM to 2 AM)
+            return currentHour >= start || currentHour < end;
+        }
+    }
+
+    /**
+     * Requests the user to exempt this app from battery optimizations.
+     * This is crucial for Deep Doze mode on OEM devices (Samsung, Xiaomi, etc.).
+     * Requires REQUEST_IGNORE_BATTERY_OPTIMIZATIONS permission in Manifest.
+     */
+    public void checkBatteryOptimizations() {
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (!pm.isIgnoringBatteryOptimizations(getPackageName())) {
+            Log.i(TAG, "App not in Battery Optimization whitelist. Requesting exemption...");
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                startActivity(intent);
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to launch battery optimization request: " + e.getMessage());
+            }
+        } else {
+            Log.i(TAG, "App is already whitelisted from battery optimizations.");
+        }
+    }
+
+    private void scheduleWindowedReboot() {
+        // Check if we have permission for exact alarms on Android 12+
+        AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (alarmManager != null && !alarmManager.canScheduleExactAlarms()) {
+                Log.e(TAG, "Cannot schedule exact alarm: SCHEDULE_EXACT_ALARM permission missing or not granted by user.");
+                Log.e(TAG, "Navigate to Settings > Apps > [App Name] > Alarms & reminders to grant permission.");
+                // Request the permission intent
+                try {
+                    Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                    startActivity(intent);
+                } catch (Exception e) {
+                    Log.e(TAG, "Failed to launch exact alarm permission request: " + e.getMessage());
+                }
+                return;
+            }
+        }
+
+        // Ensure the app is whitelisted from battery optimizations for Deep Doze
+        checkBatteryOptimizations();
+
+        int startHour = apiService.getWindowStartHour();
+        java.util.Calendar calendar = java.util.Calendar.getInstance();
+        calendar.set(java.util.Calendar.HOUR_OF_DAY, startHour);
+        calendar.set(java.util.Calendar.MINUTE, 0);
+        calendar.set(java.util.Calendar.SECOND, 0);
+
+        // If the window start has already passed today, schedule for tomorrow
+        if (calendar.before(java.util.Calendar.getInstance())) {
+            calendar.add(java.util.Calendar.DATE, 1);
+        }
+
+        Intent intent = new Intent(this, UpdateService.class);
+        intent.setAction(ACTION_REBOOT_DEVICE);
+        
+        // FLAG_IMMUTABLE is required for Android 15
+        PendingIntent pendingIntent = PendingIntent.getService(
+                this, 0, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+        if (alarmManager != null) {
+            Log.i(TAG, "Scheduling maintenance reboot alarm for: " + calendar.getTime().toString());
+            Log.i(TAG, "Alarm is set to AllowWhileIdle - will fire even during Deep Doze.");
+            
+            // RTC_WAKEUP ensures the device wakes up even if the screen is off
+            // AllowWhileIdle permits the alarm to fire during Doze mode
+            alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    calendar.getTimeInMillis(),
+                    pendingIntent
+            );
+        }
+    }
 }
