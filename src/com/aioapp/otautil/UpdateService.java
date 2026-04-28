@@ -187,9 +187,18 @@ public class UpdateService extends Service {
                 if (update != null && update.updateAvailable && update.url != null) {
                     Log.i(TAG, "Update available: " + update.url);
                     mainHandler.post(() -> updateStatus("Downloading update...", 0));
-                    
-                    // Download the ZIP
-                    apiService.downloadFile(update.url, tempFile);
+
+                    final String serial = Build.getSerial();
+                    final String buildId = getBuildId();
+                    final int[] lastDlReport = {-1};
+
+                    apiService.downloadFile(update.url, tempFile, percent -> {
+                        mainHandler.post(() -> updateStatus("Downloading update...", percent));
+                        if (percent - lastDlReport[0] >= 5 || percent == 100) {
+                            lastDlReport[0] = percent;
+                            apiService.reportUpdateStatus(serial, buildId, "downloading", percent);
+                        }
+                    });
                     
                     // Move to /data/ota_package and set permissions
                     finalizeOtaFile(tempFile);
@@ -221,17 +230,26 @@ public class UpdateService extends Service {
     private void runUpdateThread(String path, long offset, long size, String[] headers) {
         new Thread(() -> {
             CountDownLatch latch = new CountDownLatch(1);
-            
+            final String serial = Build.getSerial();
+            final String buildId = getBuildId();
+            final int[] lastInstallReport = {-1};
+
             updateManager.setUpdateStateListener(new UpdateManager.UpdateStateListener() {
                 @Override
                 public void onStatusUpdate(int status, float percent) {
                     int progress = Math.round(percent * 100);
                     updateStatus("Installing system update...", progress);
+                    if (progress - lastInstallReport[0] >= 5 || progress == 100) {
+                        lastInstallReport[0] = progress;
+                        new Thread(() -> apiService.reportUpdateStatus(serial, buildId, "installing", progress)).start();
+                    }
                 }
 
                 @Override
                 public void onUpdateComplete(int code) {
                     updateInProgress = false;
+                    final String phase = (code == android.os.UpdateEngine.ErrorCodeConstants.SUCCESS) ? "complete" : "failed";
+                    new Thread(() -> apiService.reportUpdateStatus(serial, buildId, phase, 100)).start();
                     if (code == android.os.UpdateEngine.ErrorCodeConstants.SUCCESS) {
                         mainHandler.post(() -> {
                             boolean force = apiService.shouldForceReboot();

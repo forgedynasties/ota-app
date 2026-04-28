@@ -132,7 +132,15 @@ public class OtaApiService {
         }
     }
 
+    public interface DownloadProgressListener {
+        void onProgress(int percent);
+    }
+
     public void downloadFile(String fileUrl, File targetFile) throws Exception {
+        downloadFile(fileUrl, targetFile, null);
+    }
+
+    public void downloadFile(String fileUrl, File targetFile, DownloadProgressListener listener) throws Exception {
         long existingFileSize = (targetFile.exists()) ? targetFile.length() : 0;
         URL url = new URL(fileUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
@@ -143,14 +151,45 @@ public class OtaApiService {
 
         int responseCode = conn.getResponseCode();
         boolean isResuming = (responseCode == HttpURLConnection.HTTP_PARTIAL);
-        
+
+        long contentLength = conn.getContentLengthLong();
+        long totalBytes = (isResuming && contentLength > 0)
+                ? existingFileSize + contentLength
+                : contentLength;
+        long downloadedBytes = existingFileSize;
+        int lastPercent = -1;
+
         try (InputStream in = conn.getInputStream();
              OutputStream out = new FileOutputStream(targetFile, isResuming)) {
             byte[] buffer = new byte[8192];
             int read;
             while ((read = in.read(buffer)) != -1) {
                 out.write(buffer, 0, read);
+                downloadedBytes += read;
+                if (listener != null && totalBytes > 0) {
+                    int percent = (int) Math.min(99, (downloadedBytes * 100L) / totalBytes);
+                    if (percent != lastPercent) {
+                        lastPercent = percent;
+                        listener.onProgress(percent);
+                    }
+                }
             }
+        }
+        if (listener != null) {
+            listener.onProgress(100);
+        }
+    }
+
+    public void reportUpdateStatus(String serial, String buildId, String phase, int progress) {
+        try {
+            JSONObject json = new JSONObject();
+            json.put("serial_number", serial);
+            json.put("build_id", buildId);
+            json.put("phase", phase);
+            json.put("progress", progress);
+            makePostRequest("/device/update-status", json.toString());
+        } catch (Exception e) {
+            Log.w(TAG, "Status report failed: " + e.getMessage());
         }
     }
 }
