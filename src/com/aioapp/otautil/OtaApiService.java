@@ -10,9 +10,13 @@ import java.nio.charset.StandardCharsets;
 public class OtaApiService {
     private static final String TAG = "OtaApiService";
     
+    // Minimum allowed poll interval. The server-sent poll_interval_ms is clamped
+    // to this floor so a small remote value can't hammer the API.
+    private static final long MIN_POLL_INTERVAL_MS = 900000; // 15 min
+
     // Fallback values if discovery fails
     private String activeBaseUrl = "http://10.32.0.61:8000";
-    private long pollInterval = 300000;
+    private long pollInterval = MIN_POLL_INTERVAL_MS;
     private boolean forceReboot = false;
     private int windowStartHour = 2;
     private int windowEndHour = 5;
@@ -51,7 +55,8 @@ public class OtaApiService {
                 this.activeBaseUrl = serverConfig.getString("api_base_url");
                 
                 JSONObject behavior = root.getJSONObject("app_behavior");
-                this.pollInterval = behavior.getLong("poll_interval_ms");
+                this.pollInterval = Math.max(MIN_POLL_INTERVAL_MS,
+                        behavior.getLong("poll_interval_ms"));
             
                 if (behavior.has("reboot_policy")) {
                 JSONObject policy = behavior.getJSONObject("reboot_policy");
